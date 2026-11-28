@@ -73,6 +73,9 @@
     gallery: { folder: null, kind: 'media', q: '', offset: 0, total: 0, items: [], foldersData: null },
     users: [],
     settingsSnapshot: '',
+    lists: [],
+    selectedLists: new Set(),
+    listsLoaded: false,
   };
 
   // ------------------------------------------------------------------ theme
@@ -119,6 +122,8 @@
       renderGalleryFolders(state.gallery.foldersData);
     }
     renderUsers();
+    if (state.lists.length) renderListPicker();
+    updateMemberCount();
     if (state.verifyState) renderVerifyState();
     if (state.cfg?.thumb_cache) renderThumbCache(state.cfg.thumb_cache);
   }
@@ -213,7 +218,9 @@
     $$('[data-for]', form).forEach((el) => el.classList.toggle('hidden', !el.dataset.for.split(' ').includes(type)));
     $('#type-desc').textContent = typeDesc(type);
     updateLikesState();
+    updateMemberCount();
     updateSummary();
+    if (type === 'list_media' && !state.listsLoaded) loadLists();
   }
   $$('#type-tabs .tab').forEach((c) => c.addEventListener('click', () => setType(c.dataset.type)));
 
@@ -267,6 +274,11 @@
       params.time_range = params.mode === 'likes' ? '' : timeRangeValue();
     }
     if (tType === 'user_text') { params.time_range = timeRangeValue(); params.include_retweet = form.include_retweet.checked; }
+    if (tType === 'list_media') {
+      params.targets = splitList(form.list_members.value);
+      params.mode = segValue($('[data-name=list_mode]', form)) || 'media';
+      params.time_range = timeRangeValue();
+    }
     if (tType === 'replies') { params.time_range = timeRangeValue(true); params.media_down = form.media_down.checked; }
     if (tType === 'search') {
       params.tag = form.tag.value.trim();
@@ -290,9 +302,11 @@
         parts.push(t('new.summaryNeedSearch'));
       }
     } else if (p.targets) {
-      parts.push(p.targets.length ? t('new.summaryTargets', { n: p.targets.length }) : t('new.summaryNeedTarget'));
+      parts.push(p.targets.length
+        ? t('new.summaryTargets', { n: p.targets.length })
+        : t(state.type === 'list_media' ? 'new.summaryNeedList' : 'new.summaryNeedTarget'));
     }
-    if (state.type === 'user_media') parts.push(modeLabel(p.mode));
+    if (state.type === 'user_media' || state.type === 'list_media') parts.push(modeLabel(p.mode));
     if (p.time_range) parts.push(p.time_range.replace(':', ' → '));
     $('#form-summary').textContent = parts.filter(Boolean).join(' · ');
     const ready = state.type === 'search' ? !!(p.tag || p.filter) : !!(p.targets && p.targets.length);
@@ -345,6 +359,83 @@
     } catch (err) { toast(err.message, 'error'); }
   });
 
+  // ------------------------------------------------------------------ lists
+  const listPicker = $('#list-picker');
+
+  function renderListPicker() {
+    if (!state.lists.length) {
+      listPicker.innerHTML = `<div class="list-empty">${esc(t('list.empty'))}</div>`;
+      return;
+    }
+    listPicker.innerHTML = state.lists.map((l) => `
+      <label class="list-item">
+        <input type="checkbox" value="${esc(l.id)}" ${state.selectedLists.has(l.id) ? 'checked' : ''} />
+        <span class="list-name" title="${esc(l.name)}">${esc(l.name)}</span>
+        <span class="list-meta">${esc(l.mode === 'private' ? t('list.private') : t('list.public'))} · ${esc(t('list.members', { n: fmtNum(l.member_count) }))}</span>
+      </label>`).join('');
+  }
+
+  async function loadLists() {
+    state.listsLoaded = true;
+    listPicker.innerHTML = `<div class="list-empty"><span class="spinner"></span>${esc(t('list.loading'))}</div>`;
+    try {
+      const data = await api('/api/lists');
+      state.lists = data.lists || [];
+      state.selectedLists = new Set();
+      renderListPicker();
+      toast(t('toast.listsLoaded', { n: state.lists.length }), state.lists.length ? 'success' : 'warn');
+    } catch (e) {
+      state.lists = [];
+      state.listsLoaded = false;
+      listPicker.innerHTML = `<div class="list-empty error">${esc(e.message)}</div>`;
+      toast(e.message, 'error');
+    }
+  }
+
+  let extractTimer;
+  listPicker.addEventListener('change', (e) => {
+    const cb = e.target.closest('input[type=checkbox]');
+    if (!cb) return;
+    if (cb.checked) state.selectedLists.add(cb.value);
+    else state.selectedLists.delete(cb.value);
+    // 勾选变化后自动提取成员（防抖，避免连续勾选触发多次请求）
+    clearTimeout(extractTimer);
+    if (state.selectedLists.size) extractTimer = setTimeout(extractMembers, 700);
+  });
+
+  async function extractMembers() {
+    const ids = [...state.selectedLists];
+    if (!ids.length) { toast(t('list.selectFirst'), 'warn'); return; }
+    const btn = $('#btn-extract-members');
+    btn.disabled = true;
+    try {
+      const data = await api('/api/lists/members', { method: 'POST', body: { list_ids: ids } });
+      const targets = data.targets || [];
+      form.list_members.value = targets.join(', ');
+      updateMemberCount();
+      updateSummary();
+      const failed = (data.lists || []).filter((x) => x.error).length;
+      if (targets.length) {
+        toast(t('toast.membersExtracted', { n: targets.length }) + (failed ? ` · ${t('list.failedLists', { n: failed })}` : ''), failed ? 'warn' : 'success');
+      } else {
+        toast(t('list.noMembers'), 'warn');
+      }
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  function updateMemberCount() {
+    const n = splitList(form.list_members.value).length;
+    $('#list-member-count').textContent = n ? t('list.memberCount', { n: fmtNum(n) }) : '';
+  }
+
+  $('#btn-load-lists').addEventListener('click', loadLists);
+  $('#btn-extract-members').addEventListener('click', extractMembers);
+  form.list_members.addEventListener('input', () => { updateMemberCount(); updateSummary(); });
+
   // user preview
   function renderPreviewProfile(p) {
     const area = $('#preview-area');
@@ -390,7 +481,7 @@
   // ------------------------------------------------------------------ tasks
   const taskList = $('#task-list');
   const tpl = $('#tpl-task');
-  const MEDIA_PCT_TYPES = new Set(['user_media', 'tweet', 'profile']);
+  const MEDIA_PCT_TYPES = new Set(['user_media', 'list_media', 'tweet', 'profile']);
 
   function jobPercent(job) {
     if (FINAL.has(job.status)) return 100;
@@ -472,7 +563,7 @@
       meta.push(esc(statusLabel(job.status)));
     }
     if (job.targets.length > 1) meta.push(esc(t('task.targetIdx', { cur: Math.min(job.current_index + 1, job.targets.length), total: job.targets.length })));
-    if (job.type === 'user_media' && job.params.mode) meta.push(esc(modeLabel(job.params.mode)));
+    if ((job.type === 'user_media' || job.type === 'list_media') && job.params.mode) meta.push(esc(modeLabel(job.params.mode)));
     if (job.params.time_range) meta.push(esc(job.params.time_range.replace(':', ' → ')));
     meta.push(`#${job.id} · ${fmtClock(job.created_at)}`);
     if (job.started_at) meta.push(`<span class="elapsed" data-start="${job.started_at}" data-end="${job.finished_at || ''}">${fmtDur((job.finished_at || Date.now() / 1000) - job.started_at)}</span>`);

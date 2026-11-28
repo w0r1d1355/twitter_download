@@ -252,6 +252,73 @@ def create_app(config_path: str = 'settings.json', max_parallel: int = 1) -> Fas
         finally:
             await api.close()
 
+    # ------------------------------------------------------------------ lists
+    def _make_api(cfg: AppConfig) -> TwitterAPI:
+        cookie_str, ct0 = cfg.resolve_auth()
+        return TwitterAPI(
+            cookie_str,
+            ct0,
+            proxy=cfg.resolved_proxy(),
+            wait_on_rate_limit=cfg.wait_on_rate_limit,
+        )
+
+    @app.get('/api/lists')
+    async def api_lists():
+        """获取当前 Cookie 对应账号拥有 / 订阅的推特列表。"""
+        cfg = get_config()
+        try:
+            api = _make_api(cfg)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(400, str(e)) from e
+        try:
+            lists = await asyncio.wait_for(api.get_owned_lists(), timeout=60)
+            return {'lists': lists}
+        except asyncio.TimeoutError:
+            raise HTTPException(504, '获取列表超时，请检查网络或代理设置') from None
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(400, f'{e}') from e
+        finally:
+            await api.close()
+
+    @app.post('/api/lists/members')
+    async def api_list_members(payload: Dict[str, Any] = Body(...)):
+        """批量提取所选列表的成员用户名（去重并按列表顺序排列）。"""
+        raw_ids = payload.get('list_ids') or []
+        if isinstance(raw_ids, str):
+            raw_ids = [raw_ids]
+        list_ids = [str(x).strip() for x in raw_ids if str(x).strip()]
+        if not list_ids:
+            raise HTTPException(400, '请至少选择一个列表')
+
+        cfg = get_config()
+        try:
+            api = _make_api(cfg)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(400, str(e)) from e
+
+        targets: List[str] = []
+        seen = set()
+        by_list: List[Dict[str, Any]] = []
+        try:
+            for lid in list_ids:
+                try:
+                    members = await asyncio.wait_for(api.get_list_members(lid), timeout=180)
+                    err = ''
+                except asyncio.TimeoutError:
+                    members, err = [], '获取成员超时'
+                except Exception as e:  # noqa: BLE001
+                    members, err = [], f'{type(e).__name__}: {e}'
+                by_list.append({'id': lid, 'members': members, 'error': err})
+                for m in members:
+                    sn = str(m.get('screen_name') or '').strip()
+                    key = sn.lower()
+                    if sn and key not in seen:
+                        seen.add(key)
+                        targets.append(sn)
+            return {'targets': targets, 'lists': by_list, 'total': len(targets)}
+        finally:
+            await api.close()
+
     # ------------------------------------------------------------------ tasks
     @app.get('/api/tasks')
     async def api_list_tasks():

@@ -25,6 +25,7 @@ from core import (
 
 JOB_TYPES = {
     'user_media': '用户媒体',
+    'list_media': '列表成员媒体',
     'tweet': '单条推文',
     'search': '标签 / 搜索',
     'replies': '评论区',
@@ -195,7 +196,7 @@ class TaskManager:
             targets = [f'{tag} {flt}'.strip()]
         else:
             targets = _split_targets(params.get('targets'))
-            if job_type in ('user_media', 'user_text', 'profile'):
+            if job_type in ('user_media', 'list_media', 'user_text', 'profile'):
                 targets = [t.lstrip('@') for t in targets]
             if not targets:
                 raise ValueError('请至少输入一个目标（用户名 / 推文链接）')
@@ -363,7 +364,7 @@ class TaskManager:
             v = p.get('time_range')
             return None if v is None else str(v).strip()
 
-        if job_type == 'user_media':
+        if job_type in ('user_media', 'list_media'):
             return await download_user_media(cfg, target, mode=p.get('mode') or None, time_range=_tr(), **common)
         if job_type == 'tweet':
             return await download_tweet(cfg, target, **common)

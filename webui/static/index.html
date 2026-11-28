@@ -141,6 +141,7 @@
             <div class="panel">
               <div class="tabs" id="type-tabs" role="tablist">
                 <button class="tab active" data-type="user_media"><svg><use href="#i-images"/></svg><span data-i18n="type.user_media">用户媒体</span></button>
+                <button class="tab" data-type="list_media"><svg><use href="#i-list"/></svg><span data-i18n="type.list_media">列表下载</span></button>
                 <button class="tab" data-type="tweet"><svg><use href="#i-link"/></svg><span data-i18n="type.tweet">单条推文</span></button>
                 <button class="tab" data-type="search"><svg><use href="#i-hash"/></svg><span data-i18n="type.search">标签搜索</span></button>
                 <button class="tab" data-type="replies"><svg><use href="#i-message"/></svg><span data-i18n="type.replies">评论区</span></button>
@@ -176,6 +177,37 @@
                     <div class="note" id="likes-hint" hidden><svg><use href="#i-alert"/></svg><span data-i18n="field.likesHint">「喜欢」仅能获取当前登录账号本人的列表，且不支持时间范围。</span></div>
                   </div>
 
+                  <div class="field" data-for="list_media">
+                    <div class="label-row">
+                      <label data-i18n="field.lists">我的列表</label>
+                      <span class="hint" data-i18n="list.hint">勾选一个或多个列表</span>
+                      <button type="button" class="btn btn-sm" id="btn-load-lists">
+                        <svg><use href="#i-refresh"/></svg><span data-i18n="list.refresh">加载 / 刷新</span>
+                      </button>
+                    </div>
+                    <div id="list-picker" class="list-picker">
+                      <div class="list-empty" data-i18n="list.empty">点击「加载 / 刷新」获取当前账号的列表</div>
+                    </div>
+                  </div>
+                  <div class="field" data-for="list_media">
+                    <div class="label-row">
+                      <label data-i18n="field.listMembers">成员用户名</label>
+                      <span class="hint" id="list-member-count"></span>
+                      <button type="button" class="btn btn-sm" id="btn-extract-members">
+                        <svg><use href="#i-layers"/></svg><span data-i18n="list.extract">提取成员</span>
+                      </button>
+                    </div>
+                    <textarea name="list_members" rows="5" data-i18n-placeholder="list.membersPh" placeholder="提取后将自动填入，逗号分隔，可手动修改"></textarea>
+                  </div>
+                  <div class="field" data-for="list_media">
+                    <div class="label-row"><label data-i18n="field.mode">下载模式</label></div>
+                    <div class="segmented" data-name="list_mode">
+                      <button type="button" data-value="media" class="active" data-i18n="mode.media">仅本人媒体</button>
+                      <button type="button" data-value="retweet" data-i18n="mode.retweet">含转推</button>
+                      <button type="button" data-value="highlights" data-i18n="mode.highlights">亮点</button>
+                    </div>
+                  </div>
+
                   <div class="grid-2" data-for="search">
                     <div class="field">
                       <div class="label-row"><label data-i18n="field.tag">标签 / 关键词</label></div>
@@ -201,7 +233,7 @@
                     </div>
                   </div>
 
-                  <div class="field" data-for="user_media user_text replies" id="field-time">
+                  <div class="field" data-for="user_media list_media user_text replies" id="field-time">
                     <div class="label-row"><label data-i18n="field.timeRange">时间范围</label><span class="hint" data-i18n="field.timeRangeHint">留空不限</span></div>
                     <div class="date-range">
                       <div class="input-icon"><svg><use href="#i-calendar"/></svg><input type="date" name="time_start" /></div>

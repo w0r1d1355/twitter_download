@@ -164,6 +164,106 @@ ENDPOINTS = {
 }
 
 
+# ==================== 列表 (Lists) 相关 GraphQL 操作 ====================
+# queryId 会随 X Web 客户端更新而变动：运行时优先从 twitter-openapi 维护的配置刷新，
+# 拉取失败时回退到下面的内置值，保证接口在 queryId 轮换后仍能工作。
+_OPENAPI_PLACEHOLDER_URL = (
+    'https://raw.githubusercontent.com/fa0311/twitter-openapi/refs/heads/main/src/config/placeholder.json'
+)
+_LIST_OPS = {
+    'ListsManagementPageTimeline': 'HeY9oqJxWKHSTCoBXaWnHg',
+    'ListMembers': 'vgA6FHTOKJQ1rJ7iiHc0xw',
+}
+_LIST_FEATURES = {
+    'rweb_video_screen_enabled': False,
+    'profile_label_improvements_pcf_label_in_post_enabled': True,
+    'rweb_tipjar_consumption_enabled': True,
+    'verified_phone_label_enabled': False,
+    'creator_subscriptions_tweet_preview_api_enabled': True,
+    'responsive_web_graphql_timeline_navigation_enabled': True,
+    'responsive_web_graphql_skip_user_profile_image_extensions_enabled': False,
+    'premium_content_api_read_enabled': False,
+    'communities_web_enable_tweet_community_results_fetch': True,
+    'c9s_tweet_anatomy_moderator_badge_enabled': True,
+    'responsive_web_grok_analyze_button_fetch_trends_enabled': False,
+    'responsive_web_grok_analyze_post_followups_enabled': True,
+    'responsive_web_jetfuel_frame': False,
+    'responsive_web_grok_share_attachment_enabled': True,
+    'articles_preview_enabled': True,
+    'responsive_web_edit_tweet_api_enabled': True,
+    'graphql_is_translatable_rweb_tweet_is_translatable_enabled': True,
+    'view_counts_everywhere_api_enabled': True,
+    'longform_notetweets_consumption_enabled': True,
+    'responsive_web_twitter_article_tweet_consumption_enabled': True,
+    'tweet_awards_web_tipping_enabled': False,
+    'responsive_web_grok_show_grok_translated_post': False,
+    'responsive_web_grok_analysis_button_from_backend': False,
+    'creator_subscriptions_quote_tweet_preview_enabled': False,
+    'freedom_of_speech_not_reach_fetch_enabled': True,
+    'standardized_nudges_misinfo': True,
+    'tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled': True,
+    'longform_notetweets_rich_text_read_enabled': True,
+    'longform_notetweets_inline_media_enabled': True,
+    'responsive_web_grok_image_annotation_enabled': True,
+    'responsive_web_enhance_cards_enabled': False,
+}
+_PLACEHOLDER_CACHE = {'ts': 0.0, 'data': None}
+_PLACEHOLDER_TTL = 6 * 3600
+
+
+def _deep_find(node, key: str, depth: int = 0):
+    """在嵌套 JSON 中查找首个 key 对应的值（贪心匹配，兼容多种响应层级）。"""
+    if depth > 6:
+        return None
+    if isinstance(node, dict):
+        if key in node:
+            return node[key]
+        for value in node.values():
+            found = _deep_find(value, key, depth + 1)
+            if found is not None:
+                return found
+    elif isinstance(node, list):
+        for value in node:
+            found = _deep_find(value, key, depth + 1)
+            if found is not None:
+                return found
+    return None
+
+
+def _iter_entry_lists(entry: dict):
+    """从一个时间线条目中提取所有 list 对象（兼容 content.items 包裹与直接条目）。"""
+    content = (entry or {}).get('content') or {}
+    nodes = content.get('items') if isinstance(content.get('items'), list) else [entry]
+    for node in nodes:
+        inner = node.get('content') if isinstance(node.get('content'), dict) else None
+        if inner is None and isinstance(node.get('item'), dict):
+            inner = node['item']
+        holder = (inner or node) or {}
+        item_content = holder.get('itemContent') if isinstance(holder.get('itemContent'), dict) else holder
+        lst = item_content.get('list') if isinstance(item_content, dict) else None
+        if isinstance(lst, dict):
+            yield lst
+
+
+def _collect_user_results(node, out: Optional[List[dict]] = None, depth: int = 0) -> List[dict]:
+    """递归收集节点中的所有 user_results.result 用户对象。"""
+    if out is None:
+        out = []
+    if depth > 6:
+        return out
+    if isinstance(node, dict):
+        ur = node.get('user_results')
+        if isinstance(ur, dict) and isinstance(ur.get('result'), dict):
+            out.append(ur['result'])
+        for value in node.values():
+            if isinstance(value, (dict, list)):
+                _collect_user_results(value, out, depth + 1)
+    elif isinstance(node, list):
+        for value in node:
+            _collect_user_results(value, out, depth + 1)
+    return out
+
+
 class TwitterAPIError(Exception):
     def __init__(self, message: str, status_code: Optional[int] = None, rate_limit_reset: Optional[int] = None):
         super().__init__(message)
@@ -576,6 +676,37 @@ class TwitterAPI:
             h['referer'] = referer
         return h
 
+    async def _get_placeholder(self) -> dict:
+        """获取（并缓存）最新 GraphQL queryId 配置，用于抵抗 X 的 queryId 轮换。"""
+        now = time.time()
+        cached = _PLACEHOLDER_CACHE
+        if isinstance(cached.get('data'), dict) and now - cached.get('ts', 0.0) < _PLACEHOLDER_TTL:
+            return cached['data']
+        try:
+            resp = await self._client.get(_OPENAPI_PLACEHOLDER_URL, timeout=8.0)
+            if resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, dict):
+                    cached['data'] = data
+                    cached['ts'] = now
+                    return data
+        except Exception:  # noqa: BLE001 网络不可用时静默回退到内置 queryId
+            pass
+        return cached.get('data') if isinstance(cached.get('data'), dict) else {}
+
+    async def _list_graphql_get(self, op_name: str, variables: dict, *, referer: Optional[str] = None, **kwargs) -> dict:
+        """调用列表相关 GraphQL 操作：优先使用动态刷新到的 queryId / features。"""
+        query_id = _LIST_OPS[op_name]
+        features = _LIST_FEATURES
+        entry = (await self._get_placeholder()).get(op_name)
+        if isinstance(entry, dict):
+            if entry.get('queryId'):
+                query_id = str(entry['queryId'])
+            if isinstance(entry.get('features'), dict) and entry['features']:
+                features = entry['features']
+        url = f'https://x.com/i/api/graphql/{query_id}/{op_name}'
+        return await self._graphql_get(op_name, variables, url=url, features=features, referer=referer, **kwargs)
+
     async def _graphql_get(
         self,
         endpoint_key: str,
@@ -584,8 +715,10 @@ class TwitterAPI:
         referer: Optional[str] = None,
         on_rate_limit: Optional[Callable[[int, int], None]] = None,
         cancel_event: Optional[asyncio.Event] = None,
+        url: Optional[str] = None,
+        features: Optional[dict] = None,
     ) -> dict:
-        ep = ENDPOINTS[endpoint_key]
+        ep = {'url': url, 'features': features or {}} if url else ENDPOINTS[endpoint_key]
         url = ep['url']
         require_tid = ep.get('require_tid', False)
 
@@ -689,6 +822,81 @@ class TwitterAPI:
             banner_url=banner_url,
             description=description or '',
         )
+
+    async def get_owned_lists(self, **kwargs) -> List[dict]:
+        """获取当前登录账号拥有 / 订阅的列表（对应 x.com/i/lists 页面）。"""
+        data = await self._list_graphql_get(
+            'ListsManagementPageTimeline', {'count': 100},
+            referer='https://x.com/i/lists', **kwargs,
+        )
+        timeline = _deep_find(data, 'list_management_timeline') or {}
+        instructions = (timeline.get('timeline') or timeline).get('instructions') or []
+        entries = extract_entries(instructions)
+
+        # 只保留“自建 / 已订阅”模块，排除“发现新列表”的算法推荐
+        picked = [e for e in entries if str(e.get('entryId', '')).startswith('owned-subscribed-list-module-')]
+        if not picked:
+            picked = [e for e in entries if 'cursor' not in str(e.get('entryId', '')).lower()]
+
+        lists: List[dict] = []
+        seen = set()
+        for entry in picked:
+            for lst in _iter_entry_lists(entry):
+                lid = str(lst.get('id_str') or lst.get('id') or '')
+                if not lid or lid in seen:
+                    continue
+                seen.add(lid)
+                lists.append({
+                    'id': lid,
+                    'name': lst.get('name') or '',
+                    'member_count': int(lst.get('member_count') or 0),
+                    'subscriber_count': int(lst.get('subscriber_count') or 0),
+                    'mode': 'private' if 'private' in str(lst.get('mode', '')).lower() else 'public',
+                })
+        return lists
+
+    async def get_list_members(
+        self,
+        list_id: str,
+        *,
+        max_members: int = 20000,
+        max_pages: int = 200,
+        **kwargs,
+    ) -> List[dict]:
+        """分页获取列表成员，返回 [{screen_name, name}, ...]（screen_name 为去 @ 的用户名）。"""
+        lid = str(list_id).strip()
+        members: List[dict] = []
+        seen = set()
+        cursor = ''
+        for _ in range(max_pages):
+            variables = {'listId': lid, 'count': 100}
+            if cursor:
+                variables['cursor'] = cursor
+            data = await self._list_graphql_get(
+                'ListMembers', variables,
+                referer=f'https://x.com/i/lists/{lid}/members', **kwargs,
+            )
+            timeline = _deep_find(data, 'members_timeline') or {}
+            instructions = (timeline.get('timeline') or timeline).get('instructions') or []
+            if not instructions:
+                break
+
+            for entry in extract_entries(instructions):
+                for user_res in _collect_user_results(entry):
+                    name, sn = extract_user_names(user_res)
+                    key = (sn or '').lower()
+                    if not sn or key in seen:
+                        continue
+                    seen.add(key)
+                    members.append({'screen_name': sn, 'name': name})
+                    if len(members) >= max_members:
+                        return members
+
+            next_cursor = extract_bottom_cursor(instructions)
+            if is_terminated_bottom(instructions) or not next_cursor or next_cursor == cursor:
+                break
+            cursor = next_cursor
+        return members
 
     async def fetch_user_timeline_page(
         self,
