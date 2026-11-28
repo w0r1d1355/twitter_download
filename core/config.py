@@ -184,8 +184,11 @@ class AppConfig:
     log_output: bool = False
 
     def resolved_save_root(self) -> str:
-        root = self.save_path.strip() if self.save_path else os.getcwd()
-        return os.path.abspath(root)
+        # 优先级：显式配置 save_path > 环境变量 SAVE_PATH（便于容器挂载持久化卷）> 当前工作目录
+        root = (self.save_path or '').strip()
+        if not root:
+            root = os.environ.get('SAVE_PATH', '').strip()
+        return os.path.abspath(root) if root else os.getcwd()
 
     def resolved_proxy(self) -> Optional[str]:
         p = self.proxy.strip() if self.proxy else ''

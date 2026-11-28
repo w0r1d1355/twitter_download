@@ -1,0 +1,45 @@
+# 版本控制
+.git
+.gitignore
+
+# 文档（运行时不需要）
+*.md
+docs/
+
+# 虚拟环境与 Python 缓存
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+
+# 运行时产物 / 敏感信息（不要打进镜像）
+cookies.txt
+*cookies*.txt
+*.log
+webui/.thumbs/
+
+# 本地下载产物（避免把已下载媒体打进镜像）
+data/
+downloads/
+*.jpg
+*.jpeg
+*.png
+*.gif
+*.webp
+*.mp4
+*.mov
+*.webm
+*.m4v
+*.csv
+
+# IDE / 操作系统文件
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Windows 启动脚本（容器内用不到）
+start_webui.bat

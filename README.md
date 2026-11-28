@@ -133,6 +133,30 @@ python main.py profile matchach lilmonix3
 
 > 兼容提示：原有的 `tag_down.py`、`reply_down.py`、`text_down.py`、`profile_down.py` 均已保留为轻薄兼容入口，老习惯仍可直接运行。
 
+#### 方式三：Docker 部署（无需本地 Python 环境）
+
+镜像已内置全部依赖，默认启动 WebUI 并监听 `0.0.0.0:7860`；配置、Cookie 与下载产物统一保存在持久化目录 `/data`。
+
+```bash
+# 方式 A：docker compose（推荐）
+docker compose up -d --build
+# 浏览器打开 http://<宿主机IP>:7860
+
+# 方式 B：纯 docker run
+docker build -t twitter-downloader .
+docker run -d --name twitter-downloader \
+  -p 7860:7860 \
+  -v "$(pwd)/data:/data" \
+  twitter-downloader
+```
+
+说明：
+* 首次启动会自动在 `./data` 生成默认 `settings.json`；随后在 WebUI「设置」页上传 `cookies.txt` 或填写 `auth_token/ct0` 即可。
+* 所有下载的媒体、导出的 CSV / Markdown 都保存在宿主机的 `./data` 目录，删除 / 重建容器不会丢失。
+* 自定义端口：设置环境变量 `PORT`，例如 `-e PORT=8080 -p 8080:8080`。
+* 需要代理访问 X 时，在 `docker-compose.yml` 中取消 `extra_hosts` 注释，并在 WebUI 设置里把代理填为 `http://host.docker.internal:<代理端口>`。
+* 也可在容器内使用 CLI：`docker run --rm -v "$(pwd)/data:/data" twitter-downloader python main.py user matchach --mode media`。
+
 ---
 
 ## `settings.json` 配置说明（使用 WebUI 可跳过，直接在网页「设置」中修改）

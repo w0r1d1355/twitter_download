@@ -1,0 +1,23 @@
+services:
+  twitter-downloader:
+    build: .
+    image: twitter-downloader:latest
+    container_name: twitter-downloader
+    restart: unless-stopped
+    ports:
+      - "7860:7860"
+    environment:
+      # WebUI 监听端口（容器内），默认 7860
+      - PORT=7860
+      # 下载保存根目录（容器内），默认 /data
+      - SAVE_PATH=/data
+      # 时区可选
+      # - TZ=Asia/Shanghai
+    volumes:
+      # 持久化：配置 / Cookie / 下载产物都保存在宿主机 ./data
+      - ./data:/data
+    # 若需通过宿主机代理访问 X，取消下面注释，
+    # 并在 WebUI「设置」中把代理填为 http://host.docker.internal:7890
+    # （端口改为你宿主机的实际代理端口）
+    # extra_hosts:
+    #   - "host.docker.internal:host-gateway"
