@@ -81,6 +81,9 @@
         <button class="nav-item" data-view="tasks" data-i18n-title="nav.tasks" data-i18n-aria="nav.tasks" title="任务队列" aria-label="任务队列">
           <svg><use href="#i-list"/></svg><span class="nav-text" data-i18n="nav.tasks">任务队列</span><span class="nav-count hidden" id="badge-running">0</span>
         </button>
+        <button class="nav-item" data-view="schedules" data-i18n-title="nav.schedules" data-i18n-aria="nav.schedules" title="定时任务" aria-label="定时任务">
+          <svg><use href="#i-clock"/></svg><span class="nav-text" data-i18n="nav.schedules">定时任务</span>
+        </button>
         <button class="nav-item" data-view="gallery" data-i18n-title="nav.gallery" data-i18n-aria="nav.gallery" title="本地图库" aria-label="本地图库">
           <svg><use href="#i-image"/></svg><span class="nav-text" data-i18n="nav.gallery">本地图库</span>
         </button>
@@ -254,6 +257,43 @@
                   <div class="field" data-for="replies">
                     <label class="switch"><input type="checkbox" name="media_down" checked /><span class="track"></span><span data-i18n="field.mediaDown">同时下载评论区图片与视频</span></label>
                   </div>
+
+                  <div class="field" id="field-schedule">
+                    <div class="label-row">
+                      <label data-i18n="sched.enableLabel">定时执行</label>
+                      <span class="hint" data-i18n="sched.enableHint">开启后按设定时间自动加入队列</span>
+                    </div>
+                    <label class="switch"><input type="checkbox" name="schedule_enabled" /><span class="track"></span><span data-i18n="sched.enable">启用定时执行</span></label>
+                    <div class="schedule-panel hidden" id="schedule-panel">
+                      <div class="segmented" data-name="schedule_kind">
+                        <button type="button" data-value="once" class="active" data-i18n="sched.kindOnce">单次</button>
+                        <button type="button" data-value="daily" data-i18n="sched.kindDaily">每天</button>
+                        <button type="button" data-value="weekly" data-i18n="sched.kindWeekly">每周</button>
+                      </div>
+                      <div class="sched-rows">
+                        <div class="sched-row" data-kind="once">
+                          <label data-i18n="sched.at">执行时间</label>
+                          <input type="datetime-local" name="schedule_at" />
+                        </div>
+                        <div class="sched-row hidden" data-kind="weekly">
+                          <label data-i18n="sched.weekday">星期</label>
+                          <select name="schedule_weekday">
+                            <option value="0" data-i18n="sched.wd0">周一</option>
+                            <option value="1" data-i18n="sched.wd1">周二</option>
+                            <option value="2" data-i18n="sched.wd2">周三</option>
+                            <option value="3" data-i18n="sched.wd3">周四</option>
+                            <option value="4" selected data-i18n="sched.wd4">周五</option>
+                            <option value="5" data-i18n="sched.wd5">周六</option>
+                            <option value="6" data-i18n="sched.wd6">周日</option>
+                          </select>
+                        </div>
+                        <div class="sched-row hidden" data-kind="daily weekly">
+                          <label data-i18n="sched.time">时间</label>
+                          <input type="time" name="schedule_time" value="12:00" />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 </div>
 
                 <div class="panel-footer">
@@ -311,6 +351,26 @@
             <div class="empty-title" data-i18n="tasks.emptyTitle">暂无任务</div>
             <div class="empty-sub" data-i18n="tasks.emptySub">创建的下载任务会显示在这里</div>
             <button class="btn btn-primary btn-sm" data-goto="new"><svg><use href="#i-plus"/></svg><span data-i18n="tasks.emptyAction">新建任务</span></button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== Schedules ===== -->
+      <section class="view" id="view-schedules">
+        <header class="topbar">
+          <div class="crumbs"><span class="crumb-strong" data-i18n="sched.title">定时任务</span></div>
+          <div class="topbar-actions">
+            <button class="btn btn-sm" id="btn-sched-refresh"><svg><use href="#i-refresh"/></svg><span data-i18n="sched.refresh">刷新</span></button>
+            <button class="btn btn-primary btn-sm" data-goto="new"><svg><use href="#i-plus"/></svg><span data-i18n="sched.new">新建定时任务</span></button>
+          </div>
+        </header>
+        <div class="content">
+          <div class="sched-list" id="sched-list"></div>
+          <div class="empty" id="sched-empty">
+            <div class="empty-icon"><svg><use href="#i-clock"/></svg></div>
+            <div class="empty-title" data-i18n="sched.emptyTitle">暂无定时任务</div>
+            <div class="empty-sub" data-i18n="sched.emptySub">在新建任务页开启「定时执行」即可创建</div>
+            <button class="btn btn-primary btn-sm" data-goto="new"><svg><use href="#i-plus"/></svg><span data-i18n="sched.emptyAction">去新建</span></button>
           </div>
         </div>
       </section>
@@ -509,6 +569,7 @@
           <div class="task-meta"></div>
           <div class="task-message"></div>
           <div class="task-results"></div>
+          <div class="task-failed hidden"></div>
         </div>
         <div class="task-metrics"></div>
         <div class="task-actions">

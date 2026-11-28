@@ -5,6 +5,7 @@ WebUI 后端：FastAPI + SSE。
   - /api/cookie/*      检查 / 上传 Cookie
   - /api/user/{name}   预览用户资料（同时可在线校验 Cookie）
   - /api/tasks         创建 / 列出 / 取消 / 重试 / 删除任务
+  - /api/schedules     定时任务的增删查改与立即执行
   - /api/events        SSE 实时推送任务进度与日志
   - /api/gallery       浏览已下载的文件夹与媒体
 """
@@ -37,7 +38,7 @@ from core import (
 )
 from core.config import extract_cookie_pair
 
-from .task_manager import JOB_TYPES, TaskManager
+from .task_manager import JOB_TYPES, Scheduler, TaskManager
 
 try:  # 可选依赖：用于生成图库缩略图
     from PIL import Image
@@ -58,11 +59,15 @@ MASK_MARK = '••••'
 def create_app(config_path: str = 'settings.json', max_parallel: int = 1) -> FastAPI:
     config_path = os.path.abspath(config_path)
     manager = TaskManager(max_parallel=max_parallel)
+    schedule_path = os.path.join(os.path.dirname(config_path), 'schedules.json')
+    scheduler = Scheduler(manager, lambda: load_config(config_path), schedule_path)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         manager.start()
+        scheduler.start()
         yield
+        await scheduler.stop()
         await manager.stop()
 
     app = FastAPI(title='Twitter / X Downloader WebUI', lifespan=lifespan)
@@ -391,6 +396,45 @@ def create_app(config_path: str = 'settings.json', max_parallel: int = 1) -> Fas
             media_type='text/event-stream',
             headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'},
         )
+
+    # ------------------------------------------------------------------ schedules
+    @app.get('/api/schedules')
+    async def api_list_schedules():
+        return scheduler.list_items()
+
+    @app.post('/api/schedules')
+    async def api_create_schedule(payload: Dict[str, Any] = Body(...)):
+        job_type = str(payload.get('type', ''))
+        params = payload.get('params') or {}
+        schedule = payload.get('schedule') or {}
+        try:
+            return scheduler.add(job_type, params, schedule)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
+    @app.post('/api/schedules/{sid}/run')
+    async def api_run_schedule(sid: str):
+        try:
+            return scheduler.run_now(sid)
+        except KeyError:
+            raise HTTPException(404, '定时任务不存在') from None
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
+    @app.post('/api/schedules/{sid}/toggle')
+    async def api_toggle_schedule(sid: str):
+        try:
+            return scheduler.toggle(sid)
+        except KeyError:
+            raise HTTPException(404, '定时任务不存在') from None
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
+    @app.delete('/api/schedules/{sid}')
+    async def api_delete_schedule(sid: str):
+        if not scheduler.remove(sid):
+            raise HTTPException(404, '定时任务不存在')
+        return {'ok': True}
 
     # ------------------------------------------------------------------ gallery
     @app.get('/api/gallery')

@@ -19,6 +19,7 @@ __pycache__/
 cookies.txt
 *cookies*.txt
 *.log
+schedules.json
 webui/.thumbs/
 
 # 本地下载产物（避免把已下载媒体打进镜像）

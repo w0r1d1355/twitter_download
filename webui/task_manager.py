@@ -4,7 +4,11 @@ WebUI 任务调度器：把 core 中的下载函数包装成可排队、可取�
 
 import asyncio
 import dataclasses
+import datetime
 import itertools
+import json
+import os
+import re
 import time
 from collections import deque
 from typing import Any, Deque, Dict, List, Optional, Set
@@ -84,6 +88,18 @@ class Job:
             t['api_calls'] += p.get('api_calls', 0)
         return t
 
+    def failed_targets(self) -> List[Dict[str, str]]:
+        """失败（且非取消）的目标列表，供前端展示哪些用户 / 目标失败。"""
+        out: List[Dict[str, str]] = []
+        for r in self.results:
+            if r.get('success'):
+                continue
+            err = r.get('error')
+            if not err or err == '已取消':
+                continue
+            out.append({'target': str(r.get('target', '')), 'error': str(err)})
+        return out
+
     def summary(self) -> Dict[str, Any]:
         return {
             'id': self.id,
@@ -93,6 +109,7 @@ class Job:
             'title': self.title,
             'params': self.params,
             'targets': self.targets,
+            'failed_targets': self.failed_targets(),
             'status': self.status,
             'created_at': self.created_at,
             'started_at': self.started_at,
@@ -136,6 +153,10 @@ class TaskManager:
 
     def unsubscribe(self, q: asyncio.Queue):
         self._subscribers.discard(q)
+
+    def broadcast(self, event: str, data: Any):
+        """对外暴露的推送入口（供 Scheduler 等外部组件复用）。"""
+        self._broadcast(event, data)
 
     def _broadcast(self, event: str, data: Any):
         for q in list(self._subscribers):
@@ -183,7 +204,8 @@ class TaskManager:
             return []
         return list(job.logs)[-limit:]
 
-    def create_job(self, job_type: str, params: Dict[str, Any], config: AppConfig) -> Job:
+    def prepare(self, job_type: str, params: Dict[str, Any]) -> tuple:
+        """校验并规范化任务参数，返回 (params, targets)。不创建任务，供 Scheduler 复用。"""
         if job_type not in JOB_TYPES:
             raise ValueError(f'未知任务类型: {job_type}')
 
@@ -201,8 +223,15 @@ class TaskManager:
             if not targets:
                 raise ValueError('请至少输入一个目标（用户名 / 推文链接）')
 
-        # 去重但保持顺序
+        # 去重但保持顺序；非搜索类型把规范化后的 targets 写回 params
         targets = list(dict.fromkeys(targets))
+        if job_type != 'search':
+            params['targets'] = targets
+        return params, targets
+
+    def create_job(self, job_type: str, params: Dict[str, Any], config: AppConfig) -> Job:
+        params, targets = self.prepare(job_type, params)
+
         job_id = f'{next(self._counter):04d}'
         title = f'{JOB_TYPES[job_type]} · ' + (', '.join(targets[:3]) + (f' 等 {len(targets)} 个' if len(targets) > 3 else ''))
         job = Job(
@@ -295,10 +324,20 @@ class TaskManager:
             if job.progress and job.progress.get('phase') not in ('done', 'error', 'cancelled'):
                 job.progress['phase'] = 'cancelled' if job.status == 'cancelled' else job.progress.get('phase')
             t = job.totals()
+            msg = (
+                f'任务结束 [{job.status}] | 已下 {t["downloaded"]} | 跳过 {t["skipped"]} '
+                f'| 失败 {t["failed"]} | 记录 {t["records"]} | API {t["api_calls"]}'
+            )
+            failed = job.failed_targets()
+            if failed:
+                names = [f['target'] for f in failed[:20]]
+                suffix = f' | 失败用户: {", ".join(names)}'
+                if len(failed) > 20:
+                    suffix += f' 等 {len(failed)} 个'
+                msg += suffix
             self._log(
                 job,
-                f'任务结束 [{job.status}] | 已下 {t["downloaded"]} | 跳过 {t["skipped"]} '
-                f'| 失败 {t["failed"]} | 记录 {t["records"]} | API {t["api_calls"]}',
+                msg,
                 'success' if job.status == 'done' else ('warn' if job.status in ('partial', 'cancelled') else 'error'),
             )
             self._mark(job, immediate=True)
@@ -393,3 +432,259 @@ class TaskManager:
         if job_type == 'profile':
             return await download_user_profile(cfg, target, **common)
         raise ValueError(f'未知任务类型: {job_type}')
+
+
+# ======================================================================
+# 定时任务调度器
+# ======================================================================
+
+_TIME_RE = re.compile(r'^(\d{1,2}):(\d{2})$')
+
+
+def compute_next_run(schedule: Optional[Dict[str, Any]], now: Optional[datetime.datetime] = None) -> Optional[datetime.datetime]:
+    """根据调度规则计算下一次执行时间（naive 本地时间）。已过期 / 无效返回 None。
+
+    支持的 kind:
+      - once:   {'at': 'YYYY-MM-DDTHH:MM'}  只执行一次
+      - daily:  {'time': 'HH:MM'}           每天
+      - weekly: {'weekday': 0..6, 'time'}   每周（0=周一 … 6=周日）
+    """
+    s = schedule or {}
+    kind = s.get('kind')
+    now = now or datetime.datetime.now()
+
+    if kind == 'once':
+        at = s.get('at')
+        if not at:
+            return None
+        try:
+            dt = datetime.datetime.fromisoformat(str(at).replace('Z', ''))
+        except ValueError:
+            return None
+        return dt if dt > now else None
+
+    m = _TIME_RE.match(str(s.get('time') or '').strip())
+    if not m:
+        return None
+    hh, mm = int(m.group(1)), int(m.group(2))
+    if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        return None
+
+    if kind == 'daily':
+        nxt = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if nxt <= now:
+            nxt += datetime.timedelta(days=1)
+        return nxt
+
+    if kind == 'weekly':
+        try:
+            wd = int(s.get('weekday'))
+        except (TypeError, ValueError):
+            return None
+        if not 0 <= wd <= 6:
+            return None
+        nxt = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        nxt += datetime.timedelta(days=(wd - now.weekday()) % 7)
+        if nxt <= now:
+            nxt += datetime.timedelta(days=7)
+        return nxt
+
+    return None
+
+
+@dataclasses.dataclass
+class ScheduleItem:
+    id: str
+    job_type: str
+    params: Dict[str, Any]
+    schedule: Dict[str, Any]
+    enabled: bool = True
+    next_run: Optional[datetime.datetime] = None
+    last_run: Optional[float] = None
+    created_at: float = dataclasses.field(default_factory=time.time)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            'id': self.id,
+            'type': self.job_type,
+            'params': self.params,
+            'schedule': self.schedule,
+            'enabled': self.enabled,
+            'next_run': self.next_run.timestamp() if self.next_run else None,
+            'last_run': self.last_run,
+            'created_at': self.created_at,
+        }
+
+
+class Scheduler:
+    """把任务按时间表自动加入队列；状态持久化到 JSON，重启后恢复。"""
+
+    POLL_SECONDS = 15
+
+    def __init__(self, manager: TaskManager, get_config, path: str):
+        self.manager = manager
+        self._get_config = get_config
+        self._path = os.path.abspath(path)
+        self._items: Dict[str, ScheduleItem] = {}
+        self._order: List[str] = []
+        self._counter = itertools.count(1)
+        self._task: Optional[asyncio.Task] = None
+        self._load()
+
+    # ------------------------------------------------------------ persistence
+    def _load(self):
+        try:
+            with open(self._path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            return
+        if not isinstance(data, list):
+            return
+        max_n = 0
+        for raw in data:
+            if not isinstance(raw, dict):
+                continue
+            try:
+                sid = str(raw['id'])
+                item = ScheduleItem(
+                    id=sid,
+                    job_type=str(raw['type']),
+                    params=dict(raw.get('params') or {}),
+                    schedule=dict(raw.get('schedule') or {}),
+                    enabled=bool(raw.get('enabled', True)),
+                    last_run=raw.get('last_run'),
+                    created_at=raw.get('created_at') or time.time(),
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
+            n = int(sid[1:]) if sid.startswith('s') and sid[1:].isdigit() else 0
+            max_n = max(max_n, n)
+            if item.enabled:
+                nxt = compute_next_run(item.schedule)
+                if nxt is None:
+                    item.enabled = False  # 服务停机期间已过期
+                else:
+                    item.next_run = nxt
+            self._items[sid] = item
+            self._order.append(sid)
+        if max_n:
+            self._counter = itertools.count(max_n + 1)
+
+    def _save(self):
+        try:
+            os.makedirs(os.path.dirname(self._path) or '.', exist_ok=True)
+            tmp = self._path + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(
+                    [self._items[i].to_dict() for i in self._order if i in self._items],
+                    f, ensure_ascii=False, indent=2,
+                )
+            os.replace(tmp, self._path)
+        except OSError:
+            pass
+
+    def _changed(self):
+        self._save()
+        self.manager.broadcast('schedules', self.list_items())
+
+    # --------------------------------------------------------------- public
+    def list_items(self) -> List[Dict[str, Any]]:
+        return [self._items[i].to_dict() for i in reversed(self._order) if i in self._items]
+
+    def get(self, sid: str) -> Optional[Dict[str, Any]]:
+        item = self._items.get(sid)
+        return item.to_dict() if item else None
+
+    def add(self, job_type: str, params: Dict[str, Any], schedule: Dict[str, Any]) -> Dict[str, Any]:
+        prepared, _ = self.manager.prepare(job_type, params)
+        nxt = compute_next_run(schedule)
+        if nxt is None:
+            raise ValueError('定时时间已过期或无效，请设置一个未来的时间')
+        sid = f's{next(self._counter):04d}'
+        item = ScheduleItem(
+            id=sid,
+            job_type=job_type,
+            params=prepared,
+            schedule=dict(schedule or {}),
+            enabled=True,
+            next_run=nxt,
+        )
+        self._items[sid] = item
+        self._order.append(sid)
+        self._changed()
+        return item.to_dict()
+
+    def remove(self, sid: str) -> bool:
+        if sid not in self._items:
+            return False
+        del self._items[sid]
+        self._order = [i for i in self._order if i != sid]
+        self._changed()
+        return True
+
+    def toggle(self, sid: str) -> Dict[str, Any]:
+        item = self._items.get(sid)
+        if not item:
+            raise KeyError(sid)
+        if item.enabled:
+            item.enabled = False
+            item.next_run = None
+        else:
+            nxt = compute_next_run(item.schedule)
+            if nxt is None:
+                raise ValueError('该定时任务已过期，无法启用')
+            item.enabled = True
+            item.next_run = nxt
+        self._changed()
+        return item.to_dict()
+
+    def run_now(self, sid: str) -> Dict[str, Any]:
+        item = self._items.get(sid)
+        if not item:
+            raise KeyError(sid)
+        return self._fire(item, manual=True)
+
+    # --------------------------------------------------------------- firing
+    def _fire(self, item: ScheduleItem, manual: bool = False) -> Dict[str, Any]:
+        cfg = self._get_config()
+        job = self.manager.create_job(item.job_type, dict(item.params), cfg)
+        item.last_run = time.time()
+        if not manual:
+            if item.schedule.get('kind') == 'once':
+                item.enabled = False
+                item.next_run = None
+            else:
+                item.next_run = compute_next_run(item.schedule)
+        self._changed()
+        return job.summary()
+
+    # ---------------------------------------------------------------- loop
+    def start(self):
+        if self._task is None:
+            self._task = asyncio.create_task(self._loop())
+
+    async def stop(self):
+        if self._task:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+            self._task = None
+
+    async def _loop(self):
+        while True:
+            try:
+                await asyncio.sleep(self.POLL_SECONDS)
+                now = datetime.datetime.now()
+                for sid in list(self._order):
+                    item = self._items.get(sid)
+                    if not item or not item.enabled or not item.next_run:
+                        continue
+                    if item.next_run <= now:
+                        try:
+                            self._fire(item, manual=False)
+                        except Exception:  # noqa: BLE001 单次触发失败不中断调度循环
+                            continue
+            except asyncio.CancelledError:
+                raise

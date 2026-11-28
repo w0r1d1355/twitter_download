@@ -76,6 +76,7 @@
     lists: [],
     selectedLists: new Set(),
     listsLoaded: false,
+    schedules: [],
   };
 
   // ------------------------------------------------------------------ theme
@@ -124,6 +125,7 @@
     renderUsers();
     if (state.lists.length) renderListPicker();
     updateMemberCount();
+    renderSchedules();
     if (state.verifyState) renderVerifyState();
     if (state.cfg?.thumb_cache) renderThumbCache(state.cfg.thumb_cache);
   }
@@ -138,6 +140,7 @@
     $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${name}`));
     if (name === 'gallery') loadGallery();
     if (name === 'settings') { fillSettings(); loadThumbCache(); }
+    if (name === 'schedules') loadSchedules();
     history.replaceState(null, '', `#${name}`);
   }
   $$('.nav-item').forEach((b) => b.addEventListener('click', () => showView(b.dataset.view)));
@@ -289,6 +292,51 @@
     return params;
   }
 
+  // ------------------------------------------------------------------ schedule form
+  function fmtSchedTime(ts) {
+    if (!ts) return '';
+    const d = new Date(ts * 1000);
+    return `${fmtDate(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function syncSchedulePanel() {
+    const on = form.schedule_enabled.checked;
+    $('#schedule-panel').classList.toggle('hidden', !on);
+    const kind = segValue($('[data-name=schedule_kind]', form)) || 'once';
+    $$('.sched-row', $('#schedule-panel')).forEach((row) => {
+      row.classList.toggle('hidden', !row.dataset.kind.split(' ').includes(kind));
+    });
+    if (on && !form.schedule_at.value) {
+      const d = new Date(Date.now() + 3600 * 1000);
+      form.schedule_at.value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+    updateSummary();
+  }
+  form.schedule_enabled.addEventListener('change', syncSchedulePanel);
+  $('[data-name=schedule_kind]', form).addEventListener('change', syncSchedulePanel);
+
+  function collectSchedule() {
+    if (!form.schedule_enabled.checked) return null;
+    const kind = segValue($('[data-name=schedule_kind]', form)) || 'once';
+    if (kind === 'once') {
+      const at = form.schedule_at.value;
+      if (!at) throw new Error(t('sched.errNeedAt'));
+      return { kind: 'once', at };
+    }
+    const time = form.schedule_time.value;
+    if (!time) throw new Error(t('sched.errNeedTime'));
+    if (kind === 'daily') return { kind: 'daily', time };
+    return { kind: 'weekly', weekday: Number(form.schedule_weekday.value), time };
+  }
+
+  function scheduleDesc(s) {
+    if (!s) return '';
+    if (s.kind === 'once') return t('sched.descOnce', { at: s.at ? s.at.replace('T', ' ') : '' });
+    if (s.kind === 'daily') return t('sched.descDaily', { time: s.time });
+    if (s.kind === 'weekly') return t('sched.descWeekly', { wd: t(`sched.wd${s.weekday}`), time: s.time });
+    return '';
+  }
+
   function updateSummary() {
     const p = collectTask();
     const parts = [];
@@ -308,9 +356,14 @@
     }
     if (state.type === 'user_media' || state.type === 'list_media') parts.push(modeLabel(p.mode));
     if (p.time_range) parts.push(p.time_range.replace(':', ' → '));
+    let sched = null;
+    try { sched = collectSchedule(); } catch (_) { /* ignore invalid schedule input */ }
+    if (sched) parts.unshift(`${icon('clock')}${esc(scheduleDesc(sched))}`);
     $('#form-summary').textContent = parts.filter(Boolean).join(' · ');
     const ready = state.type === 'search' ? !!(p.tag || p.filter) : !!(p.targets && p.targets.length);
     $('#btn-submit').disabled = !ready;
+    const label = $('#btn-submit span');
+    if (label) label.textContent = sched ? t('new.submitSchedule') : t('new.submit');
     $('#btn-submit').title = ready ? '' : t('new.submitNeedTarget');
   }
   form.addEventListener('input', updateSummary);
@@ -320,10 +373,21 @@
     const btn = $('#btn-submit');
     btn.disabled = true;
     try {
-      const job = await api('/api/tasks', { method: 'POST', body: { type: state.type, params: collectTask() } });
-      upsertJob(job);
-      toast(t('toast.queued', { title: job.title }), 'success');
-      showView('tasks');
+      let schedule = null;
+      try { schedule = collectSchedule(); } catch (err) { toast(err.message, 'error'); return; }
+      const params = collectTask();
+      if (schedule) {
+        const item = await api('/api/schedules', { method: 'POST', body: { type: state.type, params, schedule } });
+        state.schedules.unshift(item);
+        renderSchedules();
+        toast(t('toast.schedCreated', { desc: scheduleDesc(schedule) }), 'success');
+        showView('schedules');
+      } else {
+        const job = await api('/api/tasks', { method: 'POST', body: { type: state.type, params } });
+        upsertJob(job);
+        toast(t('toast.queued', { title: job.title }), 'success');
+        showView('tasks');
+      }
     } catch (err) {
       toast(err.message, 'error');
     } finally {
@@ -603,6 +667,18 @@
       }).join('')
       : '';
 
+    const failedEl = $('.task-failed', el);
+    const ft = job.failed_targets || [];
+    if (ft.length) {
+      failedEl.classList.remove('hidden');
+      failedEl.innerHTML =
+        `<div class="task-failed-head">${icon('x-circle')}${esc(t('task.failedUsers', { n: ft.length }))}</div>` +
+        `<div class="task-failed-list">${ft.map((f) => `<span class="result bad" title="${esc(f.error || '')}">${icon('x')}${esc(f.target)}</span>`).join('')}</div>`;
+    } else {
+      failedEl.classList.add('hidden');
+      failedEl.innerHTML = '';
+    }
+
     const final = FINAL.has(job.status);
     $('.act-cancel', el).classList.toggle('hidden', final || job.cancel_requested);
     $('.act-retry', el).classList.toggle('hidden', !final);
@@ -699,6 +775,74 @@
     });
   }, 1000);
 
+  // ------------------------------------------------------------------ schedules
+  const schedList = $('#sched-list');
+
+  function renderSchedules() {
+    const items = state.schedules;
+    schedList.innerHTML = items.map((s) => {
+      const targets = (s.params && s.params.targets) ? s.params.targets : [];
+      const title = targets.length
+        ? (targets.length > 3
+            ? t('task.targetsMore', { head: targets.slice(0, 3).join(', '), n: targets.length })
+            : targets.join(', '))
+        : (s.params && s.params.tag ? s.params.tag : typeLabel(s.type));
+      const next = s.enabled && s.next_run ? fmtSchedTime(s.next_run) : '';
+      return `
+        <article class="sched-card ${s.enabled ? '' : 'disabled'}" data-id="${esc(s.id)}">
+          <div class="sched-main">
+            <div class="sched-title">${icon('clock')}<span title="${esc(targets.join('\n'))}">${esc(title)}</span></div>
+            <div class="sched-meta">
+              <span class="task-type">${esc(typeLabel(s.type) || s.type)}</span>
+              <span>${esc(scheduleDesc(s.schedule))}</span>
+              ${s.enabled
+                ? (next ? `<span class="sched-next">${esc(t('sched.nextRun', { t: next }))}</span>` : '')
+                : `<span class="sched-paused">${esc(t('sched.paused'))}</span>`}
+            </div>
+          </div>
+          <div class="sched-actions">
+            <button class="btn btn-sm" data-act="run" data-i18n-title="sched.runNow" title="立即执行"><svg><use href="#i-play"/></svg><span data-i18n="sched.run">立即执行</span></button>
+            <button class="btn btn-sm" data-act="toggle">${esc(s.enabled ? t('sched.pause') : t('sched.resume'))}</button>
+            <button class="icon-btn danger" data-act="delete" data-i18n-title="sched.delete" title="删除"><svg><use href="#i-trash"/></svg></button>
+          </div>
+        </article>`;
+    }).join('');
+    const has = items.length > 0;
+    schedList.classList.toggle('hidden', !has);
+    $('#sched-empty').classList.toggle('hidden', has);
+  }
+
+  async function loadSchedules() {
+    try {
+      state.schedules = await api('/api/schedules');
+      renderSchedules();
+    } catch (e) { toast(e.message, 'error'); }
+  }
+
+  schedList.addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-act]');
+    if (!btn) return;
+    const card = btn.closest('.sched-card');
+    const id = card && card.dataset.id;
+    if (!id) return;
+    const act = btn.dataset.act;
+    try {
+      if (act === 'run') {
+        const job = await api(`/api/schedules/${id}/run`, { method: 'POST' });
+        upsertJob(job);
+        toast(t('toast.schedRan'), 'success');
+        showView('tasks');
+      } else if (act === 'toggle') {
+        await api(`/api/schedules/${id}/toggle`, { method: 'POST' });
+      } else if (act === 'delete') {
+        if (!confirm(t('sched.confirmDelete'))) return;
+        await api(`/api/schedules/${id}`, { method: 'DELETE' });
+      }
+    } catch (err) { toast(err.message, 'error'); }
+  });
+
+  $('#btn-sched-refresh').addEventListener('click', loadSchedules);
+
   // ------------------------------------------------------------------ SSE
   function connectEvents() {
     const es = new EventSource('/api/events');
@@ -721,6 +865,10 @@
       const arr = state.logs.get(id);
       if (arr) { arr.push(...lines); if (arr.length > 3000) arr.splice(0, arr.length - 3000); }
       renderLogs(id, false, arr ? lines : null);
+    });
+    es.addEventListener('schedules', (e) => {
+      state.schedules = JSON.parse(e.data) || [];
+      if (currentView() === 'schedules') renderSchedules();
     });
   }
 
@@ -1082,9 +1230,10 @@
   applyLang(I18N.getLang(), false);
   renderConn();
   setType('user_media');
+  syncSchedulePanel();
   renderTaskOverview();
   loadConfig();
   connectEvents();
   const initial = location.hash.replace('#', '');
-  if (['new', 'tasks', 'gallery', 'settings'].includes(initial)) showView(initial);
+  if (['new', 'tasks', 'schedules', 'gallery', 'settings'].includes(initial)) showView(initial);
 })();

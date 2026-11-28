@@ -14,6 +14,9 @@ env/
 # WebUI thumbnail cache
 webui/.thumbs/
 
+# WebUI scheduler state (runtime-generated)
+schedules.json
+
 # Runtime logs & download deduplication cache
 *.log
 
