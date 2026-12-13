@@ -359,6 +359,14 @@ def create_app(config_path: str = 'settings.json', max_parallel: int = 1) -> Fas
             raise HTTPException(400, str(e)) from e
         return job.summary()
 
+    @app.post('/api/tasks/{job_id}/retry_failed')
+    async def api_retry_failed_task(job_id: str):
+        try:
+            job = manager.retry_failed(job_id, get_config())
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return job.summary()
+
     @app.delete('/api/tasks/{job_id}')
     async def api_delete_task(job_id: str):
         if not manager.remove_job(job_id):

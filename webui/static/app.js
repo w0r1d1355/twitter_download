@@ -575,6 +575,13 @@
     $('.act-retry', el).addEventListener('click', async () => {
       try { const j = await api(`/api/tasks/${job.id}/retry`, { method: 'POST' }); upsertJob(j); toast(t('toast.requeued'), 'success'); } catch (e) { toast(e.message, 'error'); }
     });
+    $('.act-retry-failed', el).addEventListener('click', async () => {
+      try {
+        const j = await api(`/api/tasks/${job.id}/retry_failed`, { method: 'POST' });
+        upsertJob(j);
+        toast(t('toast.failedRequeued', { n: j.targets.length }), 'success');
+      } catch (e) { toast(e.message, 'error'); }
+    });
     $('.act-delete', el).addEventListener('click', async () => {
       try { await api(`/api/tasks/${job.id}`, { method: 'DELETE' }); removeJob(job.id); } catch (e) { toast(e.message, 'error'); }
     });
@@ -682,10 +689,12 @@
     const final = FINAL.has(job.status);
     $('.act-cancel', el).classList.toggle('hidden', final || job.cancel_requested);
     $('.act-retry', el).classList.toggle('hidden', !final);
+    $('.act-retry-failed', el).classList.toggle('hidden', !final || ft.length === 0);
     $('.act-delete', el).classList.toggle('hidden', !final);
     $('.act-open', el).classList.toggle('hidden', !job.results.some((r) => r.save_dir));
     $('.act-open', el).title = t('task.actOpen');
     $('.act-retry', el).title = t('task.actRetry');
+    $('.act-retry-failed', el).title = t('task.actRetryFailed');
     $('.act-cancel', el).title = t('task.actCancel');
     $('.act-delete', el).title = t('task.actDelete');
     $('.act-logs', el).title = job.log_count ? t('task.actLogsCount', { n: job.log_count }) : t('task.actLogs');
