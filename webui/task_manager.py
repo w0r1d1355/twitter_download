@@ -290,6 +290,21 @@ class TaskManager:
         params = dict(job.params)
         return self.create_job(job.type, params, config)
 
+    def retry_failed(self, job_id: str, config: AppConfig) -> Job:
+        """仅把已结束任务中的失败目标重新入队，保留原下载参数。"""
+        job = self.jobs.get(job_id)
+        if not job:
+            raise ValueError('任务不存在')
+        if job.status not in FINAL_STATUSES:
+            raise ValueError('任务尚未结束')
+        failed = job.failed_targets()
+        if not failed:
+            raise ValueError('没有可重试的失败项')
+        params = dict(job.params)
+        if job.type != 'search':
+            params['targets'] = [item['target'] for item in failed]
+        return self.create_job(job.type, params, config)
+
     # ------------------------------------------------------------------ runner
     async def _run_job(self, job: Job):
         try:
